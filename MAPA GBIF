@@ -1,0 +1,157 @@
+# Exporta dataset de inaturalist en csv, limpia, filtra y
+# da georeferenciación de todas las lat y lon de los avistamientos
+# + summary de indicadores (conteo por estado)
+
+
+# librerias
+library(dplyr)
+library(sf)
+library(leaflet)
+library(htmltools)
+library(lubridate)
+
+
+# Cargar datos PONER TU RUTA CORRESPONDIENTE 
+df <- read.csv("C:\\Users\\fcoiv\\Downloads\\BASE_MORELETII_2023_2025.csv",
+               stringsAsFactors = FALSE,
+               fileEncoding = "Latin1")
+
+# def de especie
+especie <- "Crocodylus moreletii"  
+
+
+# Limpieza y filtro (una especie)
+df_especie <- df %>%
+  mutate(
+    
+    # coordenadas
+    Latitud   = suppressWarnings(as.numeric(Latitud)),
+    Longuitud = suppressWarnings(as.numeric(Longuitud)),
+    
+    # fecha 
+    
+    fecha = as.Date(paste(year, month, day, sep = "-"))) %>%
+  
+  # Filtrar especie 
+  
+  filter(
+    (!is.na(species) & species == especie) |
+      (!is.na(scientificName) & scientificName == especie)) %>%
+  
+  # Filtrar avistamientos 
+  
+  filter(
+    is.na(occurrenceStatus) | occurrenceStatus %in% c("PRESENT", "present", "Present")) %>%
+  
+  # quitar coords en ceros
+  
+  filter(!(Latitud == 0 & Longuitud == 0))
+
+# Resumen por estado (num de observaciones por estado)
+
+res_estado <- df_especie %>%
+  
+  group_by(Estados) %>%
+  
+  summarise(n_obs_estado = n(), .groups = "drop")
+
+# Agregar n_obs_estado a cada fila para usarlo en popups
+
+df_especie <- df_especie %>%
+  
+  left_join(res_estado, by = "Estados")
+
+
+# Geo referenciación de puntos en sf
+puntos <- st_as_sf(
+  df_especie,
+  coords = c("Longuitud", "Latitud"),
+  crs = 4326,
+  remove = FALSE
+)
+
+# output del mapa 
+
+out_mapa <- df_especie %>%
+  
+  transmute(
+    especie_out = coalesce(species, scientificName),
+    Estados,
+    locality,
+    Latitud,
+    Longuitud,
+    fecha,
+    n_obs_estado
+  )
+
+
+# popups de las obs usando OUT
+
+make_popup <- function(d) {
+  
+  htmltools::HTML(paste0(
+    "<div style='font-size:13px;'>",
+    "<b>Especie:</b> ", htmlEscape(as.character(d$especie_out)), "<br/>",
+    "<b>Estado:</b> ", htmlEscape(as.character(d$Estados)), "<br/>",
+    "<b>Localidad:</b> ", htmlEscape(as.character(d$locality)), "<br/>",
+    "<b>Coordenadas:</b> ", htmlEscape(paste0(round(d$Latitud, 5), ", ", round(d$Longuitud, 5))), "<br/>",
+    "<b>Fecha:</b> ", htmlEscape(as.character(d$fecha)), "<br/>",
+    "<b>Obs. en el estado:</b> ", htmlEscape(as.character(d$n_obs_estado)),
+    "</div>"
+  ))
+}
+
+
+# Generar popups por fila 
+popups <- lapply(seq_len(nrow(out_mapa)), function(i) make_popup(out_mapa[i, ]))
+
+
+# Punto central del mapa 
+
+center_lat <- mean(df_especie$Latitud, na.rm = TRUE)
+center_lon <- mean(df_especie$Longuitud, na.rm = TRUE)
+
+
+# Mapa Leaflet
+map <- leaflet(options = leafletOptions(preferCanvas = TRUE)) %>%
+  
+  addProviderTiles("CartoDB.Positron", group = "Base") %>%
+  
+  addProviderTiles("Esri.WorldImagery", group = "Satélite") %>%
+  
+  # Puntos con clustering
+  addCircleMarkers(
+    data = puntos,
+    lng = ~Longuitud, lat = ~Latitud,
+    radius = 5,
+    stroke = TRUE, weight = 1,
+    fillOpacity = 0.7,
+    popup = popups,
+    group = "Avistamientos (cluster)",
+    clusterOptions = markerClusterOptions()) %>%
+  
+  # S in clustering
+  addCircleMarkers(
+    data = puntos,
+    lng = ~Longuitud, lat = ~Latitud,
+    radius = 4,
+    stroke = TRUE, weight = 1,
+    fillOpacity = 0.6,
+    popup = popups,
+    group = "Avistamientos (sin cluster)"
+  ) %>%
+  
+  # Vista inicial
+  setView(lng = center_lon, lat = center_lat, zoom = 5) %>%
+  
+  # Control de capas
+  addLayersControl(
+    baseGroups = c("Base", "Satélite"),
+    overlayGroups = c("Avistamientos (cluster)", "Avistamientos (sin cluster)"),
+    options = layersControlOptions(collapsed = FALSE)
+  ) %>%
+  addScaleBar(position = "bottomleft")
+
+# show
+map 
+
